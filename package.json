@@ -1,0 +1,35 @@
+{
+  "name": "@jurstv/pi-openrouter-stats",
+  "version": "0.1.0",
+  "description": "Show OpenRouter usage, credits, and free quota in Pi's footer",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "src/**/*.ts",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "openrouter"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  }
+}

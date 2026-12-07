@@ -1,0 +1,125 @@
+# @jurstv/pi-openrouter-stats
+
+A Pi extension that groups OpenRouter requests by Pi session and shows account and session usage in Pi's existing footer.
+
+## Features
+
+- Adds the active Pi session ID as OpenRouter's `session_id` on requests sent through the `openrouter` provider. OpenRouter uses it for log grouping and sticky routing.
+- Extends the default footer with account spend, current-session spend, remaining credits, and free-model daily request usage. It does not replace Pi's footer.
+- Shows `Loading` while remote stats are being fetched and `Error` if a credential, endpoint, or response fails. `/openrouter-usage` refreshes the data and displays detailed results.
+- Uses only OpenRouter's documented endpoints for remote stats; it does not copy conversation content into stats requests or send telemetry to a separate service.
+
+## Requirements
+
+- A current Pi CLI that supports extension packages and the `before_provider_request` extension hook.
+- Node.js 22.19 or newer, matching Pi's runtime requirement.
+- An OpenRouter inference API key configured for Pi's `openrouter` provider.
+- A **read-only OpenRouter Management API key** for account-wide spend and remaining credits.
+
+## Install
+
+After the package is published, install it for your user:
+
+```sh
+pi install npm:@jurstv/pi-openrouter-stats
+```
+
+To pin an exact release:
+
+```sh
+pi install npm:@jurstv/pi-openrouter-stats@0.1.0
+```
+
+Restart Pi or run `/reload` after installing. To test the extension from a checkout without installing it:
+
+```sh
+pi --no-extensions -e ./src/index.ts
+```
+
+## Configure authentication
+
+### OpenRouter inference key
+
+Configure the regular OpenRouter API key through Pi's normal provider-auth flow. The extension asks Pi for the `openrouter` provider credential; it does not parse or log that key itself.
+
+### Read-only Management API key
+
+The extension uses `GET /api/v1/credits` for account-wide totals. OpenRouter requires a Management API key for this endpoint. Create a **read-only** Management API key for monitoring/reporting, then add it to `~/.pi/agent/auth.json` under the dedicated `openrouter-management` entry:
+
+```json
+{
+  "openrouter": {
+    "type": "api_key",
+    "key": "<your regular inference key>"
+  },
+  "openrouter-management": {
+    "type": "api_key",
+    "key": "<your read-only management key>"
+  }
+}
+```
+
+Merge the new entry into the existing file; preserve any other providers already configured. On Unix-like systems, restrict the file to its owner:
+
+```sh
+chmod 600 ~/.pi/agent/auth.json
+```
+
+The extension refuses to use the Management key from a Unix auth file with any group/other permission bits. It never prints either key.
+
+Without the Management key, `/key` can still supply free-model quota data, but account-wide spend and remaining credits are unavailable. A normal inference key is not a substitute for the Management key on `/api/v1/credits`.
+
+## What the numbers mean
+
+- **Total spend** and **remaining credits** come from `/api/v1/credits`; they cover the OpenRouter account, not just Pi. Remaining credits are `total_credits - total_usage`.
+- **Free daily quota** comes from `/api/v1/key` and is shown as requests used/limit, with remaining requests in `/openrouter-usage`.
+- **Current-session spend** is summed from cost values Pi has recorded on the active session branch. It can be unavailable or incomplete when a provider does not report costs.
+- The OpenRouter `session_id` is the Pi session ID. OpenRouter uses session IDs for observability grouping and sticky provider routing, which may affect provider selection within that session.
+
+The footer shows a compact status. Run `/openrouter-usage` for a refreshed, multi-line report including endpoint errors and quota remaining.
+
+## Security
+
+Pi extensions run with the permissions of the Pi process. This extension reads the Management key from `~/.pi/agent/auth.json` and sends it as a Bearer token only to OpenRouter's HTTPS `/api/v1/credits` endpoint. The regular inference key is resolved through Pi and used for `/api/v1/key`. The extension never logs credentials or places them in the session. OpenRouter inference requests still contain the conversation as handled by Pi; this extension adds only `session_id` to those requests.
+
+A read-only Management key limits what a leaked key can do; it does not make a plaintext credential safe from malicious code running as your user. Do not install untrusted Pi extensions or run Pi with account credentials in an untrusted environment. Use a low spend limit for inference keys and keep the Management key out of projects or sandboxes that do not need it. See [SECURITY.md](./SECURITY.md) for vulnerability reporting guidance.
+
+## Development
+
+```sh
+npm test        # Node's built-in test runner
+bun test        # Bun's test runner
+npm pack --dry-run
+```
+
+The package has no runtime dependencies beyond Pi's host API and Node built-ins. Effect was considered but not added: two bounded HTTP requests do not justify another runtime dependency. Native `fetch`, `AbortController`, and explicit loading/error handling keep installation smaller without weakening the failure behavior.
+
+## Publishing
+
+This is a public scoped package. The manifest sets `publishConfig.access` to `public`; inspect the tarball before publishing:
+
+```sh
+npm pack --dry-run
+npm publish --access public
+```
+
+The GitHub Actions workflow checks Node and Bun tests and inspects package packing on pushes and pull requests. Automated publishing is intentionally not configured yet: this checkout has no Git remote or trusted-publishing setup. Before the first release, enable npm 2FA and consider GitHub Trusted Publishing with provenance instead of a long-lived registry token.
+
+Pi package discovery uses the `pi.extensions` manifest entry. The `pi-package` keyword makes the package eligible for Pi's package gallery; it is not required for direct installation.
+
+## References
+
+- [Pi Packages](https://docs.pi.dev/latest/packages)
+- [Pi Extensions](https://docs.pi.dev/latest/extensions)
+- [npm: scoped public packages](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/)
+- [npm: `package.json` fields](https://docs.npmjs.com/cli/v11/configuring-npm/package-json)
+- [npm: `npm publish`](https://docs.npmjs.com/cli/v11/commands/npm-publish)
+- [npm: publishing 2FA](https://docs.npmjs.com/requiring-2fa-for-package-publishing-and-settings-modification/)
+- [npm: trusted publishers](https://docs.npmjs.com/trusted-publishers)
+- [npm: `npm pack`](https://docs.npmjs.com/cli/v11/commands/npm-pack)
+- [Bun test runner](https://bun.sh/docs/test)
+- [Bun publish](https://bun.sh/docs/pm/cli/publish)
+- [OpenRouter: current API key](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key)
+- [OpenRouter: remaining credits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits)
+- [OpenRouter: Management API keys](https://openrouter.ai/docs/guides/overview/auth/management-api-keys)
+- [OpenRouter: chat completion and `session_id`](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)

@@ -33,7 +33,7 @@ pi install npm:@jurstv/pi-openrouter-stats
 To pin an exact release:
 
 ```sh
-pi install npm:@jurstv/pi-openrouter-stats@0.1.1
+pi install npm:@jurstv/pi-openrouter-stats@0.1.3
 ```
 
 If migrating from the former single-file global extension, move `~/.pi/agent/extensions/openrouter-session-stats.ts` out of Pi's extension directory before installing this package. Otherwise both copies will run.
@@ -100,13 +100,14 @@ A read-only Management key limits what a leaked key can do; it does not make a p
 
 ```sh
 bun install
-npm test        # Node's built-in test runner
-bun test        # Bun's test runner
-npm run check
+npm test        # Vitest
+bun run test    # Vitest through Bun
+npm run lint    # Oxlint
+npm run check   # TypeScript
 npm pack --dry-run
 ```
 
-The package has no runtime dependencies beyond Pi's host API and Node built-ins. Effect was considered but not added: two bounded HTTP requests do not justify another runtime dependency. Native `fetch`, `AbortController`, and explicit loading/error handling keep installation smaller without weakening the failure behavior.
+Effect 4.2.1 is a runtime dependency. The extension uses Effect for cancellable concurrent requests and timeouts, Effect Schema for auth/API validation, `Result` for independent endpoint failures, and `Option` for unavailable metrics. See the [Effect documentation](https://effect.website/docs).
 
 ## Publishing
 
@@ -119,7 +120,7 @@ npm publish --access public
 
 The CI workflow checks Node and Bun tests, type-checks the extension, and inspects package packing on pushes and pull requests. `publish.yml` publishes a GitHub Release to npm using OIDC; it requires no `NPM_TOKEN` secret.
 
-To enable publishing, configure **Trusted Publisher** in the npm package settings for GitHub Actions with owner `jurStv`, repository `pi-openrouter-stats`, and workflow file `publish.yml`. Then commit and push a version bump, create a GitHub Release whose tag exactly matches the package version (for example, `v0.1.1`), and the workflow publishes it. Keep npm 2FA enabled for account security.
+To enable publishing, configure **Trusted Publisher** in the npm package settings for GitHub Actions with owner `jurStv`, repository `pi-openrouter-stats`, and workflow file `publish.yml`. Then commit and push a version bump, create a GitHub Release whose tag exactly matches the package version (for example, `v0.1.3`), and the workflow publishes it. Keep npm 2FA enabled for account security.
 
 Pi package discovery uses the `pi.extensions` manifest entry. The `pi-package` keyword makes the package eligible for Pi's package gallery; it is not required for direct installation.
 
@@ -133,7 +134,8 @@ Pi package discovery uses the `pi.extensions` manifest entry. The `pi-package` k
 - [npm: publishing 2FA](https://docs.npmjs.com/requiring-2fa-for-package-publishing-and-settings-modification/)
 - [npm: trusted publishers](https://docs.npmjs.com/trusted-publishers)
 - [npm: `npm pack`](https://docs.npmjs.com/cli/v11/commands/npm-pack)
-- [Bun test runner](https://bun.sh/docs/test)
+- [Vitest](https://vitest.dev/guide/)
+- [Oxlint](https://oxc.rs/docs/guide/usage/linter.html)
 - [Bun publish](https://bun.sh/docs/pm/cli/publish)
 - [OpenRouter: current API key](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key)
 - [OpenRouter: remaining credits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits)

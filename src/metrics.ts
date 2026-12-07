@@ -1,40 +1,49 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { Option } from "effect";
 import type { CreditsResponse, FreeModelDailyQuota } from "./schemas.ts";
 
 export type FreeQuota = FreeModelDailyQuota & {
 	remaining: number;
 };
 
-export type AccountCredits = {
-	spent: number;
-	remaining: number;
-};
-
 export type UsageStats = {
-	accountSpent?: number;
-	accountCredits?: number;
-	freeQuota?: FreeQuota;
+	accountSpent: Option.Option<number>;
+	accountCredits: Option.Option<number>;
+	freeQuota: Option.Option<FreeQuota>;
 };
 
 export type RemoteState = "loading" | "ready" | "error";
 
-export function parseFreeQuota(
-	quota: FreeModelDailyQuota | null | undefined,
-): FreeQuota | undefined {
-	return quota
-		? { ...quota, remaining: Math.max(0, quota.limit - quota.used) }
-		: undefined;
+export function emptyUsageStats(): UsageStats {
+	return {
+		accountSpent: Option.none(),
+		accountCredits: Option.none(),
+		freeQuota: Option.none(),
+	};
 }
 
-export function parseCredits(data: CreditsResponse["data"]): AccountCredits {
+export function parseFreeQuota(
+	quota: Option.Option<FreeModelDailyQuota>,
+): Option.Option<FreeQuota> {
+	return Option.map(quota, (value) => ({
+		...value,
+		remaining: Math.max(0, value.limit - value.used),
+	}));
+}
+
+export function parseCredits(
+	data: CreditsResponse["data"],
+): Pick<UsageStats, "accountSpent" | "accountCredits"> {
 	return {
-		spent: data.total_usage,
-		remaining: data.total_credits - data.total_usage,
+		accountSpent: Option.some(data.total_usage),
+		accountCredits: Option.some(data.total_credits - data.total_usage),
 	};
 }
 
 /** Sum costs recorded on the active Pi session branch, including standalone usage entries. */
-export function getSessionCost(entries: readonly SessionEntry[]): number | undefined {
+export function getSessionCost(
+	entries: readonly SessionEntry[],
+): Option.Option<number> {
 	let total = 0;
 	let found = false;
 
@@ -47,7 +56,8 @@ export function getSessionCost(entries: readonly SessionEntry[]): number | undef
 	for (const entry of entries) {
 		switch (entry.type) {
 			case "message":
-				if (entry.message.role === "assistant") add(entry.message.usage.cost?.total);
+				if (entry.message.role === "assistant")
+					add(entry.message.usage.cost?.total);
 				break;
 			case "usage":
 			case "compaction":
@@ -57,26 +67,32 @@ export function getSessionCost(entries: readonly SessionEntry[]): number | undef
 		}
 	}
 
-	return found ? total : undefined;
+	return found ? Option.some(total) : Option.none();
 }
 
-export function formatUsd(value: number | undefined): string {
-	return value === undefined
-		? "—"
-		: new Intl.NumberFormat("en-US", {
+export function formatUsd(value: Option.Option<number>): string {
+	return Option.match(value, {
+		onNone: () => "—",
+		onSome: (amount) =>
+			new Intl.NumberFormat("en-US", {
 				style: "currency",
 				currency: "USD",
 				minimumFractionDigits: 2,
 				maximumFractionDigits: 2,
-			}).format(value);
+			}).format(amount),
+	});
 }
 
 export function formatFooterStatus(
 	state: RemoteState,
 	stats: UsageStats,
-	currentSessionSpent: number | undefined,
+	currentSessionSpent: Option.Option<number>,
 ): string {
-	const label = state === "loading" ? " (loading)" : state === "error" ? " (error)" : "";
-	const quota = stats.freeQuota ? `${stats.freeQuota.used}/${stats.freeQuota.limit}` : "—";
+	const label =
+		state === "loading" ? " (loading)" : state === "error" ? " (error)" : "";
+	const quota = Option.match(stats.freeQuota, {
+		onNone: () => "—",
+		onSome: (value) => `${value.used}/${value.limit}`,
+	});
 	return `OR${label} | spent ${formatUsd(stats.accountSpent)} | session ${formatUsd(currentSessionSpent)} | credits ${formatUsd(stats.accountCredits)} | free ${quota}`;
 }

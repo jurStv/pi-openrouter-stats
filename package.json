@@ -1,6 +1,6 @@
 {
   "name": "@jurstv/pi-openrouter-stats",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Show OpenRouter usage, credits, and free quota in Pi's footer",
   "license": "MIT",
   "repository": {
@@ -29,24 +29,28 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "vitest run",
+    "lint": "oxlint src test vitest.config.ts",
     "check": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^22.19.19",
-    "typebox": "1.3.27",
-    "typescript": "^5.9.3"
+    "oxlint": "1.96.0",
+    "typescript": "^5.9.3",
+    "vitest": "5.1.2"
   },
   "publishConfig": {
     "access": "public"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
-    "typebox": "*"
+    "@earendil-works/pi-coding-agent": "*"
   },
   "pi": {
     "extensions": [
       "./src/index.ts"
     ]
+  },
+  "dependencies": {
+    "effect": "4.2.1"
   }
 }

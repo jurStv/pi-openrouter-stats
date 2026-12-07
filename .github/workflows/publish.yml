@@ -33,6 +33,7 @@ jobs:
             exit 1
           fi
       - run: npm test
+      - run: npm run lint
       - run: npm run check
       - run: npm pack --dry-run
       - run: npm publish --access public --provenance

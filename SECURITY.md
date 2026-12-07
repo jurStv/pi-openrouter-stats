@@ -6,6 +6,4 @@ Security fixes target the latest published release of `@jurstv/pi-openrouter-sta
 
 ## Reporting a vulnerability
 
-Please report vulnerabilities privately through the contact channel on the [`jurstv` npm maintainer profile](https://www.npmjs.com/~jurstv). Do not include OpenRouter credentials in reports or post exploitable details in a public issue.
-
-When a public source repository is configured, enable its private vulnerability-reporting channel and update this file with that URL before the first release.
+If private vulnerability reporting is enabled, report through the [GitHub Security Advisories page](https://github.com/jurStv/pi-openrouter-stats/security/advisories/new). Otherwise, contact the maintainer through the [`jurstv` npm profile](https://www.npmjs.com/~jurstv) before public disclosure. Do not include OpenRouter credentials in reports or post exploitable details in a public issue.

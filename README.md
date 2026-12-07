@@ -2,6 +2,8 @@
 
 A Pi extension that groups OpenRouter requests by Pi session and shows account and session usage in Pi's existing footer.
 
+Source repository: [github.com/jurStv/pi-openrouter-stats](https://github.com/jurStv/pi-openrouter-stats).
+
 ## Features
 
 - Adds the active Pi session ID as OpenRouter's `session_id` on requests sent through the `openrouter` provider. OpenRouter uses it for log grouping and sticky routing.
@@ -103,7 +105,7 @@ npm pack --dry-run
 npm publish --access public
 ```
 
-The GitHub Actions workflow checks Node and Bun tests and inspects package packing on pushes and pull requests. Automated publishing is intentionally not configured yet: this checkout has no Git remote or trusted-publishing setup. Before the first release, enable npm 2FA and consider GitHub Trusted Publishing with provenance instead of a long-lived registry token.
+The GitHub Actions workflow checks Node and Bun tests and inspects package packing on pushes and pull requests. Automated publishing is not configured yet. For the first release, publish locally with npm 2FA; then configure npm Trusted Publishing for this GitHub repository and add a tag-triggered release workflow so future publishes use short-lived OIDC credentials rather than a long-lived token.
 
 Pi package discovery uses the `pi.extensions` manifest entry. The `pi-package` keyword makes the package eligible for Pi's package gallery; it is not required for direct installation.
 

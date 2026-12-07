@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Show OpenRouter usage, credits, and free quota in Pi's footer",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jurStv/pi-openrouter-stats.git"
+  },
+  "homepage": "https://github.com/jurStv/pi-openrouter-stats#readme",
+  "bugs": {
+    "url": "https://github.com/jurStv/pi-openrouter-stats/issues"
+  },
   "type": "module",
   "files": [
     "src/**/*.ts",

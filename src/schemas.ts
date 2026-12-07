@@ -1,83 +1,65 @@
-import { type Static, type TSchema, Type } from "typebox";
-import { Value } from "typebox/value";
+import { Result, Schema } from "effect";
 
-const ManagementApiKeySchema = Type.Object(
-	{
-		type: Type.Literal("api_key"),
-		key: Type.String({ minLength: 1, pattern: "\\S" }),
-	},
-	{ additionalProperties: true },
-);
+const ManagementKeySchema = Schema.Struct({
+	type: Schema.Literal("api_key"),
+	key: Schema.String.check(Schema.isPattern(/\S/)),
+});
 
-/** Validate only the credential this extension consumes; preserve other Pi providers. */
-export const AuthFileSchema = Type.Object(
-	{ "openrouter-management": ManagementApiKeySchema },
-	{ additionalProperties: true },
-);
+// Struct ignores other provider entries; this extension only consumes this credential.
+export const AuthFileSchema = Schema.Struct({
+	"openrouter-management": ManagementKeySchema,
+});
 
-const FreeModelDailyQuotaSchema = Type.Object(
-	{
-		used: Type.Number({ minimum: 0 }),
-		limit: Type.Number({ minimum: 0 }),
-	},
-	{ additionalProperties: true },
-);
+const FreeModelDailyQuotaSchema = Schema.Struct({
+	used: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+	limit: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+});
 
-export const KeyResponseSchema = Type.Object(
-	{
-		data: Type.Object(
-			{
-				free_model_daily_requests: Type.Optional(
-					Type.Union([Type.Null(), FreeModelDailyQuotaSchema]),
-				),
-			},
-			{ additionalProperties: true },
-		),
-	},
-	{ additionalProperties: true },
-);
+export const KeyResponseSchema = Schema.Struct({
+	data: Schema.Struct({
+		free_model_daily_requests: Schema.optional(Schema.NullOr(FreeModelDailyQuotaSchema)),
+	}),
+});
 
-export const CreditsResponseSchema = Type.Object(
-	{
-		data: Type.Object(
-			{
-				total_credits: Type.Number({ minimum: 0 }),
-				total_usage: Type.Number({ minimum: 0 }),
-			},
-			{ additionalProperties: true },
-		),
-	},
-	{ additionalProperties: true },
-);
+export const CreditsResponseSchema = Schema.Struct({
+	data: Schema.Struct({
+		total_credits: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+		total_usage: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+	}),
+});
 
-export type AuthFile = Static<typeof AuthFileSchema>;
-export type KeyResponse = Static<typeof KeyResponseSchema>;
-export type CreditsResponse = Static<typeof CreditsResponseSchema>;
-export type FreeModelDailyQuota = Static<typeof FreeModelDailyQuotaSchema>;
-export type ValidationResult<T> =
-	| { ok: true; value: T }
-	| { ok: false; errors: string[] };
+export type AuthFile = typeof AuthFileSchema.Type;
+export type KeyResponse = typeof KeyResponseSchema.Type;
+export type CreditsResponse = typeof CreditsResponseSchema.Type;
+export type FreeModelDailyQuota = typeof FreeModelDailyQuotaSchema.Type;
 
-/** JSON and HTTP payloads are untyped at the trust boundary; validate before use. */
-export function validateSchema<T extends TSchema>(
-	schema: T,
-	value: unknown,
-): ValidationResult<Static<T>> {
-	if (Value.Check(schema, value)) return { ok: true, value };
-	const errors = Array.from(Value.Errors(schema, value), (issue) => {
-		const path = issue.instancePath.split("/").filter(Boolean).join(".");
-		return `${path || "value"}: ${issue.message}`;
-	});
-	return { ok: false, errors };
+export function decodeAuthFile(document: unknown): Result.Result<AuthFile, string> {
+	return Result.mapError(
+		Schema.decodeUnknownResult(AuthFileSchema)(document),
+		(error) => `auth.json: ${error.message}`,
+	);
 }
 
-/** Parse and validate the local auth file without exposing parsed values in errors. */
-export function parseAuthFileJson(source: string): ValidationResult<AuthFile> {
+export function decodeAuthFileJson(source: string): Result.Result<AuthFile, string> {
 	let document: unknown;
 	try {
 		document = JSON.parse(source);
 	} catch {
-		return { ok: false, errors: ["invalid JSON"] };
+		return Result.fail("auth.json: invalid JSON");
 	}
-	return validateSchema(AuthFileSchema, document);
+	return decodeAuthFile(document);
+}
+
+export function decodeKeyResponse(document: unknown): Result.Result<KeyResponse, string> {
+	return Result.mapError(
+		Schema.decodeUnknownResult(KeyResponseSchema)(document),
+		(error) => `/key response: ${error.message}`,
+	);
+}
+
+export function decodeCreditsResponse(document: unknown): Result.Result<CreditsResponse, string> {
+	return Result.mapError(
+		Schema.decodeUnknownResult(CreditsResponseSchema)(document),
+		(error) => `/credits response: ${error.message}`,
+	);
 }

@@ -1,9 +1,9 @@
-import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
-import { readManagementCredential } from "../src/auth.ts";
+import { Effect, Option, Result } from "effect";
+import { expect, test } from "vitest";
+import { loadManagementCredential } from "../src/auth.ts";
 import {
 	formatFooterStatus,
 	getSessionCost,
@@ -11,11 +11,10 @@ import {
 	parseFreeQuota,
 } from "../src/metrics.ts";
 import {
-	AuthFileSchema,
-	CreditsResponseSchema,
-	KeyResponseSchema,
-	parseAuthFileJson,
-	validateSchema,
+	decodeAuthFile,
+	decodeAuthFileJson,
+	decodeCreditsResponse,
+	decodeKeyResponse,
 } from "../src/schemas.ts";
 
 function makeAuthFile(contents, mode = 0o600) {
@@ -26,95 +25,115 @@ function makeAuthFile(contents, mode = 0o600) {
 	return { directory, path };
 }
 
-const entries = [
-	{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.1 } } } },
-	{ type: "message", message: { role: "user", usage: { cost: { total: 50 } } } },
-	{ type: "usage", usage: { cost: { total: 0.02 } } },
-	{ type: "compaction", usage: { cost: { total: 0.03 } } },
-];
-
 test("auth JSON parser reports malformed JSON without echoing its contents", () => {
-	assert.deepEqual(parseAuthFileJson("{"), { ok: false, errors: ["invalid JSON"] });
+	const parsed = decodeAuthFileJson("{");
+	expect(Result.isFailure(parsed)).toBe(true);
+	if (Result.isFailure(parsed)) expect(parsed.failure).toBe("auth.json: invalid JSON");
 });
 
-test("management credential reader returns only the validated key", (t) => {
+test("management credential uses its validated entry and preserves other providers", async () => {
 	const file = makeAuthFile(JSON.stringify({
 		openrouter: { type: "api_key", key: "inference" },
 		"openrouter-management": { type: "api_key", key: "management" },
 	}));
-	t.after(() => rmSync(file.directory, { recursive: true, force: true }));
-	assert.deepEqual(readManagementCredential(file.path), { key: "management" });
+	try {
+		const result = await Effect.runPromise(Effect.result(loadManagementCredential(file.path)));
+		expect(Result.isSuccess(result)).toBe(true);
+		if (Result.isSuccess(result)) expect(result.success).toBe("management");
+	} finally {
+		rmSync(file.directory, { recursive: true, force: true });
+	}
 });
 
-test("management credential reader reports schema and file-permission errors", (t) => {
+test("management credential returns precise schema and permission errors", async () => {
 	const invalid = makeAuthFile(JSON.stringify({
 		"openrouter-management": { type: "oauth", key: "not-logged" },
 	}));
 	const open = makeAuthFile(JSON.stringify({
 		"openrouter-management": { type: "api_key", key: "management" },
 	}), 0o640);
-	t.after(() => {
+	try {
+		const invalidResult = await Effect.runPromise(Effect.result(loadManagementCredential(invalid.path)));
+		expect(Result.isFailure(invalidResult)).toBe(true);
+		if (Result.isFailure(invalidResult)) expect(invalidResult.failure).toMatch(/openrouter-management.*type/);
+		if (process.platform !== "win32") {
+			const permissionResult = await Effect.runPromise(Effect.result(loadManagementCredential(open.path)));
+			expect(Result.isFailure(permissionResult)).toBe(true);
+			if (Result.isFailure(permissionResult)) expect(permissionResult.failure).toMatch(/chmod 600/);
+		}
+	} finally {
 		rmSync(invalid.directory, { recursive: true, force: true });
 		rmSync(open.directory, { recursive: true, force: true });
-	});
-	assert.match(readManagementCredential(invalid.path).error, /openrouter-management.type/);
-	if (process.platform !== "win32") {
-		assert.match(readManagementCredential(open.path).error, /chmod 600/);
 	}
 });
 
-test("auth schema validates the dedicated management credential and permits other providers", () => {
-	assert.equal(validateSchema(AuthFileSchema, {
+test("auth schema validates the management key while ignoring other provider entries", () => {
+	expect(Result.isSuccess(decodeAuthFile({
 		openrouter: { type: "api_key", key: "inference" },
 		"openrouter-management": { type: "api_key", key: "management" },
-	}).ok, true);
+	}))).toBe(true);
 
-	const invalid = validateSchema(AuthFileSchema, {
-		"openrouter-management": { type: "api_key", key: "" },
-	});
-	assert.equal(invalid.ok, false);
-	if (!invalid.ok) assert.match(invalid.errors.join("; "), /openrouter-management.key/);
-	assert.equal(parseAuthFileJson(JSON.stringify({ "openrouter-management": { type: "oauth", key: "token" } })).ok, false);
+	const invalid = decodeAuthFile({ "openrouter-management": { type: "api_key", key: " " } });
+	expect(Result.isFailure(invalid)).toBe(true);
+	if (Result.isFailure(invalid)) expect(invalid.failure).toMatch(/openrouter-management.*key/);
 });
 
 test("free quota schema returns used, limit, and remaining requests", () => {
-	const response = validateSchema(KeyResponseSchema, {
+	const response = decodeKeyResponse({
 		data: { free_model_daily_requests: { used: 55, limit: 1000 } },
 	});
-	assert.equal(response.ok, true);
-	if (response.ok) assert.deepEqual(parseFreeQuota(response.value.data.free_model_daily_requests), {
-		used: 55,
-		limit: 1000,
-		remaining: 945,
-	});
+	expect(Result.isSuccess(response)).toBe(true);
+	if (Result.isSuccess(response)) {
+		const quota = parseFreeQuota(Option.fromNullishOr(response.success.data.free_model_daily_requests));
+		expect(Option.isSome(quota)).toBe(true);
+		if (Option.isSome(quota)) {
+			expect(quota.value).toEqual({ used: 55, limit: 1000, remaining: 945 });
+		}
+	}
 });
 
 test("invalid quota response reports a schema error instead of zero", () => {
-	const response = validateSchema(KeyResponseSchema, {
-		data: { free_model_daily_requests: { used: "55", limit: 1000 } },
-	});
-	assert.equal(response.ok, false);
+	const response = decodeKeyResponse({ data: { free_model_daily_requests: { used: "55", limit: 1000 } } });
+	expect(Result.isFailure(response)).toBe(true);
 });
 
 test("credits schema reports account spend and remaining balance", () => {
-	const response = validateSchema(CreditsResponseSchema, {
-		data: { total_credits: 14, total_usage: 0.68 },
-	});
-	assert.equal(response.ok, true);
-	if (response.ok) assert.deepEqual(parseCredits(response.value.data), {
-		spent: 0.68,
-		remaining: 13.32,
-	});
+	const response = decodeCreditsResponse({ data: { total_credits: 14, total_usage: 0.68 } });
+	expect(Result.isSuccess(response)).toBe(true);
+	if (Result.isSuccess(response)) {
+		const credits = parseCredits(response.success.data);
+		expect(Option.isSome(credits.accountSpent)).toBe(true);
+		expect(Option.isSome(credits.accountCredits)).toBe(true);
+		if (Option.isSome(credits.accountSpent) && Option.isSome(credits.accountCredits)) {
+			expect({ spent: credits.accountSpent.value, remaining: credits.accountCredits.value }).toEqual({
+				spent: 0.68,
+				remaining: 13.32,
+			});
+		}
+	}
 });
 
 test("session cost sums assistant and standalone usage, not user messages", () => {
-	assert.ok(Math.abs(getSessionCost(entries) - 0.15) < 1e-10);
-	assert.equal(getSessionCost([{ type: "message", message: { role: "user" } }]), undefined);
+	const entries = [
+		{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.1 } } } },
+		{ type: "message", message: { role: "user", usage: { cost: { total: 50 } } } },
+		{ type: "usage", usage: { cost: { total: 0.02 } } },
+		{ type: "compaction", usage: { cost: { total: 0.03 } } },
+	];
+	const cost = getSessionCost(entries);
+	expect(Option.isSome(cost)).toBe(true);
+	if (Option.isSome(cost)) expect(Math.abs(cost.value - 0.15)).toBeLessThan(1e-10);
+	expect(Option.isNone(getSessionCost([{ type: "message", message: { role: "user" } }]))).toBe(true);
 });
 
 test("footer exposes loading and error states without replacing reported stats", () => {
-	const stats = { accountSpent: 0.68, accountCredits: 13.32, freeQuota: { used: 55, limit: 1000, remaining: 945 } };
-	assert.match(formatFooterStatus("loading", stats, 0.15), /OR \(loading\)/);
-	assert.match(formatFooterStatus("error", stats, 0.15), /OR \(error\)/);
-	assert.match(formatFooterStatus("ready", stats, 0.15), /free 55\/1000/);
+	const stats = {
+		accountSpent: Option.some(0.68),
+		accountCredits: Option.some(13.32),
+		freeQuota: Option.some({ used: 55, limit: 1000, remaining: 945 }),
+	};
+	const sessionSpent = Option.some(0.15);
+	expect(formatFooterStatus("loading", stats, sessionSpent)).toMatch(/OR \(loading\)/);
+	expect(formatFooterStatus("error", stats, sessionSpent)).toMatch(/OR \(error\)/);
+	expect(formatFooterStatus("ready", stats, sessionSpent)).toMatch(/free 55\/1000/);
 });

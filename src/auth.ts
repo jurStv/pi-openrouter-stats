@@ -1,22 +1,27 @@
 import { readFileSync, statSync } from "node:fs";
-import { parseAuthFileJson } from "./schemas.ts";
+import { Effect } from "effect";
+import { decodeAuthFile } from "./schemas.ts";
 
-export type ManagementCredential = { key: string } | { error: string };
+const INSECURE_FILE_MESSAGE = "auth.json permissions are too open; run chmod 600 ~/.pi/agent/auth.json.";
 
-/** Read and validate the dedicated management credential without exposing its value. */
-export function readManagementCredential(authFile: string): ManagementCredential {
-	try {
-		// Account-wide billing data warrants an owner-only file on Unix-like systems.
-		if (process.platform !== "win32" && (statSync(authFile).mode & 0o077) !== 0) {
-			return {
-				error: "auth.json permissions are too open; run chmod 600 ~/.pi/agent/auth.json.",
-			};
-		}
+export function loadManagementCredential(authFile: string): Effect.Effect<string, string> {
+	const readDocument = Effect.try({
+		try: (): unknown => {
+			// Account-wide billing data warrants an owner-only file on Unix-like systems.
+			if (process.platform !== "win32" && (statSync(authFile).mode & 0o077) !== 0) {
+				throw new Error(INSECURE_FILE_MESSAGE);
+			}
+			return JSON.parse(readFileSync(authFile, "utf8")) as unknown;
+		},
+		catch: (cause: unknown) =>
+			cause instanceof Error && cause.message === INSECURE_FILE_MESSAGE
+				? INSECURE_FILE_MESSAGE
+				: "Could not read ~/.pi/agent/auth.json; ensure it exists and contains valid JSON.",
+	});
 
-		const validation = parseAuthFileJson(readFileSync(authFile, "utf8"));
-		if (!validation.ok) return { error: `auth.json: ${validation.errors.join("; ")}` };
-		return { key: validation.value["openrouter-management"].key.trim() };
-	} catch {
-		return { error: "Could not read ~/.pi/agent/auth.json; ensure it exists and contains valid JSON." };
-	}
+	return Effect.gen(function*() {
+		const document = yield* readDocument;
+		const auth = yield* Effect.fromResult(decodeAuthFile(document));
+		return auth["openrouter-management"].key.trim();
+	});
 }

@@ -5,32 +5,27 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type { Static, TSchema } from "typebox";
-import { readManagementCredential } from "./auth.ts";
+import { Duration, Effect, Option, Result } from "effect";
+import { loadManagementCredential } from "./auth.ts";
 import {
+	emptyUsageStats,
 	formatFooterStatus,
 	formatUsd,
 	getSessionCost,
 	parseCredits,
 	parseFreeQuota,
 	type RemoteState,
-	type UsageStats,
 } from "./metrics.ts";
-import {
-	CreditsResponseSchema,
-	KeyResponseSchema,
-	validateSchema,
-} from "./schemas.ts";
+import { decodeCreditsResponse, decodeKeyResponse } from "./schemas.ts";
 
 const OPENROUTER_PROVIDER = "openrouter";
 const STATUS_KEY = "openrouter-session-stats";
-const REFRESH_TIMEOUT_MS = 8_000;
+const REFRESH_TIMEOUT_SECONDS = 8;
 const AUTH_FILE = join(homedir(), CONFIG_DIR_NAME, "agent", "auth.json");
 const API_BASE = "https://openrouter.ai/api/v1";
 
 type ApiPath = "/key" | "/credits";
-
-let stats: UsageStats = {};
+let stats = emptyUsageStats();
 let remoteState: RemoteState = "loading";
 let remoteErrors: string[] = [];
 let lastNotifiedError: string | undefined;
@@ -41,53 +36,72 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-async function requestData<T extends TSchema>(
+function requestData<A>(
 	path: ApiPath,
 	token: string,
-	schema: T,
-	signal: AbortSignal,
-): Promise<Static<T>> {
-	let response: Response;
-	try {
-		response = await fetch(`${API_BASE}${path}`, {
-			headers: { Authorization: `Bearer ${token}` },
-			signal,
+	decode: (document: unknown) => Result.Result<A, string>,
+): Effect.Effect<A, string> {
+	return Effect.gen(function* () {
+		const response = yield* Effect.tryPromise({
+			try: (signal) =>
+				fetch(`${API_BASE}${path}`, {
+					headers: { Authorization: `Bearer ${token}` },
+					signal,
+				}),
+			catch: () => `Network request to ${path} failed.`,
 		});
-	} catch {
-		throw new Error(`Network request to ${path} failed.`);
-	}
 
-	if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}.`);
+		if (!response.ok)
+			return yield* Effect.fail(`${path} returned HTTP ${response.status}.`);
 
-	let document: unknown;
-	try {
-		document = await response.json();
-	} catch {
-		throw new Error(`${path} returned invalid JSON.`);
-	}
-
-	const validation = validateSchema(schema, document);
-	if (!validation.ok) {
-		throw new Error(`${path} response: ${validation.errors.join("; ")}`);
-	}
-	return validation.value;
+		const document = yield* Effect.tryPromise({
+			try: async () => (await response.json()) as unknown,
+			catch: () => `${path} returned invalid JSON.`,
+		});
+		return yield* Effect.fromResult(decode(document));
+	});
 }
 
-async function getInferenceKey(ctx: ExtensionContext): Promise<string | undefined> {
-	try {
-		return await ctx.modelRegistry.getApiKeyForProvider(OPENROUTER_PROVIDER);
-	} catch {
-		return undefined;
-	}
+function getInferenceKey(ctx: ExtensionContext): Effect.Effect<string, string> {
+	const resolved = Effect.tryPromise({
+		try: () => ctx.modelRegistry.getApiKeyForProvider(OPENROUTER_PROVIDER),
+		catch: () => "Pi could not resolve the OpenRouter provider credential.",
+	});
+	return Effect.flatMap(resolved, (credential) =>
+		Option.match(Option.fromNullishOr(credential), {
+			onNone: () =>
+				Effect.fail(
+					"OpenRouter provider authentication is not configured in Pi.",
+				),
+			onSome: (key) => Effect.succeed(key),
+		}),
+	);
+}
+
+function loadRemoteSnapshot(ctx: ExtensionContext, authFile: string) {
+	return Effect.all(
+		{
+			key: Effect.flatMap(getInferenceKey(ctx), (token) =>
+				requestData("/key", token, decodeKeyResponse),
+			),
+			credits: Effect.flatMap(loadManagementCredential(authFile), (token) =>
+				requestData("/credits", token, decodeCreditsResponse),
+			),
+		},
+		{ concurrency: "unbounded", mode: "result" },
+	);
 }
 
 function updateFooter(ctx: ExtensionContext): void {
 	try {
 		if (!ctx.hasUI) return;
-		const currentSessionSpent = getSessionCost(ctx.sessionManager.getBranch());
 		ctx.ui.setStatus(
 			STATUS_KEY,
-			formatFooterStatus(remoteState, stats, currentSessionSpent),
+			formatFooterStatus(
+				remoteState,
+				stats,
+				getSessionCost(ctx.sessionManager.getBranch()),
+			),
 		);
 	} catch {
 		// A replaced session can invalidate its old context before shutdown runs.
@@ -120,51 +134,46 @@ async function refreshRemoteData(
 	const controller = new AbortController();
 	activeRefresh = controller;
 	const generation = ++refreshGeneration;
-	const timeout = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
 	remoteState = "loading";
 	remoteErrors = [];
 	updateFooter(ctx);
 
 	try {
-		const [inferenceKey, management] = await Promise.all([
-			getInferenceKey(ctx),
-			Promise.resolve(readManagementCredential(authFile)),
-		]);
-		const [keyResult, creditsResult] = await Promise.allSettled([
-			inferenceKey
-				? requestData("/key", inferenceKey, KeyResponseSchema, controller.signal)
-				: Promise.resolve(undefined),
-			"key" in management
-				? requestData("/credits", management.key, CreditsResponseSchema, controller.signal)
-				: Promise.resolve(undefined),
-		]);
-
-		// A late response from a replaced session must not overwrite its successor's footer.
+		const program = Effect.result(
+			Effect.timeout(
+				loadRemoteSnapshot(ctx, authFile),
+				Duration.seconds(REFRESH_TIMEOUT_SECONDS),
+			),
+		);
+		const outcome = await Effect.runPromise(program, {
+			signal: controller.signal,
+		});
 		if (generation !== refreshGeneration) return;
 
 		const errors: string[] = [];
-		// Commit each endpoint's data only after its response validates; failures retain last-known values.
-		if (controller.signal.aborted) {
-			errors.push(`OpenRouter refresh timed out after ${REFRESH_TIMEOUT_MS / 1000} seconds.`);
+		if (Result.isFailure(outcome)) {
+			errors.push(
+				`OpenRouter refresh timed out after ${REFRESH_TIMEOUT_SECONDS} seconds.`,
+			);
 		} else {
-			if (!inferenceKey) {
-				errors.push("OpenRouter provider authentication is not configured in Pi.");
-			} else if (keyResult.status === "fulfilled" && keyResult.value) {
+			const snapshot = outcome.success;
+			if (Result.isSuccess(snapshot.key)) {
 				stats = {
 					...stats,
-					freeQuota: parseFreeQuota(keyResult.value.data.free_model_daily_requests),
+					freeQuota: parseFreeQuota(
+						Option.fromNullishOr(
+							snapshot.key.success.data.free_model_daily_requests,
+						),
+					),
 				};
-			} else if (keyResult.status === "rejected") {
-				errors.push(errorMessage(keyResult.reason, "Request to /key failed."));
+			} else {
+				errors.push(snapshot.key.failure);
 			}
 
-			if ("error" in management) {
-				errors.push(management.error);
-			} else if (creditsResult.status === "fulfilled" && creditsResult.value) {
-				const credits = parseCredits(creditsResult.value.data);
-				stats = { ...stats, accountSpent: credits.spent, accountCredits: credits.remaining };
-			} else if (creditsResult.status === "rejected") {
-				errors.push(errorMessage(creditsResult.reason, "Request to /credits failed."));
+			if (Result.isSuccess(snapshot.credits)) {
+				stats = { ...stats, ...parseCredits(snapshot.credits.success.data) };
+			} else {
+				errors.push(snapshot.credits.failure);
 			}
 		}
 
@@ -173,37 +182,39 @@ async function refreshRemoteData(
 		updateFooter(ctx);
 		if (notifyInline) notifyErrors(ctx, errors);
 		else if (errors.length === 0) lastNotifiedError = undefined;
-	} catch {
+	} catch (error) {
 		if (generation !== refreshGeneration) return;
-		remoteErrors = ["OpenRouter refresh failed unexpectedly."];
+		remoteErrors = [
+			error instanceof Error
+				? error.message
+				: "OpenRouter refresh failed unexpectedly.",
+		];
 		remoteState = "error";
 		updateFooter(ctx);
 		if (notifyInline) notifyErrors(ctx, remoteErrors);
 	} finally {
-		clearTimeout(timeout);
 		if (activeRefresh === controller) activeRefresh = undefined;
 	}
 }
 
-function errorMessage(reason: unknown, fallback: string): string {
-	return reason instanceof Error ? reason.message : fallback;
-}
-
 function usageReport(ctx: ExtensionContext): string {
-	const currentSessionSpent = getSessionCost(ctx.sessionManager.getBranch());
-	const quota = stats.freeQuota
-		? `${stats.freeQuota.used} used / ${stats.freeQuota.limit} daily (${stats.freeQuota.remaining} remaining)`
-		: "unavailable";
+	const quota = Option.match(stats.freeQuota, {
+		onNone: () => "unavailable",
+		onSome: (value) =>
+			`${value.used} used / ${value.limit} daily (${value.remaining} remaining)`,
+	});
 	const lines = [
 		`OpenRouter usage (${remoteState})`,
 		`Total account spend: ${formatUsd(stats.accountSpent)}`,
-		`Current session spend: ${formatUsd(currentSessionSpent)}`,
+		`Current session spend: ${formatUsd(getSessionCost(ctx.sessionManager.getBranch()))}`,
 		`Remaining account credits: ${formatUsd(stats.accountCredits)}`,
 		`Free daily quota: ${quota}`,
 	];
 	if (remoteErrors.length > 0) {
 		lines.push("Remote data error:", ...remoteErrors);
-		lines.push("Any displayed remote values may be from the last successful refresh.");
+		lines.push(
+			"Any displayed remote values may be from the last successful refresh.",
+		);
 	}
 	return lines.join("\n");
 }
@@ -219,7 +230,10 @@ export function registerOpenRouterStatsExtension(
 			try {
 				if (!ctx.hasUI) return;
 				await refreshRemoteData(ctx, authFile, false);
-				ctx.ui.notify(usageReport(ctx), remoteState === "error" ? "warning" : "info");
+				ctx.ui.notify(
+					usageReport(ctx),
+					remoteState === "error" ? "warning" : "info",
+				);
 			} catch {
 				// Session replacement can invalidate the command context during a refresh.
 			}

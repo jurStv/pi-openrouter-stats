@@ -15,10 +15,15 @@ jobs:
         node-version: [22.19.0, 24.x]
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+      - run: bun install --frozen-lockfile --ignore-scripts
       - run: npm test
+      - run: npm run check
       - run: npm pack --dry-run --json > package-files.json
       - run: node -e 'const files = require("./package-files.json")[0].files.map(file => file.path); if (files.some(file => file.startsWith(".pi/") || file.endsWith("auth.json"))) throw new Error("Private Pi configuration must not be published");'
 
@@ -27,4 +32,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun test
+      - run: bun run check

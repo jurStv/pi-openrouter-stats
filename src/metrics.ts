@@ -1,6 +1,7 @@
-export type FreeQuota = {
-	used: number;
-	limit: number;
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { CreditsResponse, FreeModelDailyQuota } from "./schemas.ts";
+
+export type FreeQuota = FreeModelDailyQuota & {
 	remaining: number;
 };
 
@@ -17,51 +18,42 @@ export type UsageStats = {
 
 export type RemoteState = "loading" | "ready" | "error";
 
-type JsonObject = Record<string, unknown>;
-
-function isObject(value: unknown): value is JsonObject {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function finiteNonnegativeNumber(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) && value >= 0
-		? value
+export function parseFreeQuota(
+	quota: FreeModelDailyQuota | null | undefined,
+): FreeQuota | undefined {
+	return quota
+		? { ...quota, remaining: Math.max(0, quota.limit - quota.used) }
 		: undefined;
 }
 
-export function parseFreeQuota(data: unknown): FreeQuota | undefined {
-	if (!isObject(data) || !isObject(data.free_model_daily_requests)) return undefined;
-	const used = finiteNonnegativeNumber(data.free_model_daily_requests.used);
-	const limit = finiteNonnegativeNumber(data.free_model_daily_requests.limit);
-	if (used === undefined || limit === undefined) return undefined;
-	return { used, limit, remaining: Math.max(0, limit - used) };
-}
-
-export function parseCredits(data: unknown): AccountCredits | undefined {
-	if (!isObject(data)) return undefined;
-	const totalCredits = finiteNonnegativeNumber(data.total_credits);
-	const spent = finiteNonnegativeNumber(data.total_usage);
-	if (totalCredits === undefined || spent === undefined) return undefined;
-	return { spent, remaining: totalCredits - spent };
+export function parseCredits(data: CreditsResponse["data"]): AccountCredits {
+	return {
+		spent: data.total_usage,
+		remaining: data.total_credits - data.total_usage,
+	};
 }
 
 /** Sum costs recorded on the active Pi session branch, including standalone usage entries. */
-export function getSessionCost(entries: readonly unknown[]): number | undefined {
+export function getSessionCost(entries: readonly SessionEntry[]): number | undefined {
 	let total = 0;
 	let found = false;
 
-	for (const rawEntry of entries) {
-		if (!isObject(rawEntry)) continue;
-		const message = isObject(rawEntry.message) ? rawEntry.message : undefined;
-		const usage = rawEntry.type === "message"
-			? message?.role === "assistant" && isObject(message.usage) ? message.usage : undefined
-			: isObject(rawEntry.usage) ? rawEntry.usage : undefined;
-		const cost = usage && isObject(usage.cost)
-			? finiteNonnegativeNumber(usage.cost.total)
-			: undefined;
-		if (cost !== undefined) {
-			total += cost;
-			found = true;
+	const add = (cost: number | undefined): void => {
+		if (cost === undefined || !Number.isFinite(cost) || cost < 0) return;
+		total += cost;
+		found = true;
+	};
+
+	for (const entry of entries) {
+		switch (entry.type) {
+			case "message":
+				if (entry.message.role === "assistant") add(entry.message.usage.cost?.total);
+				break;
+			case "usage":
+			case "compaction":
+			case "branch_summary":
+				add(entry.usage?.cost?.total);
+				break;
 		}
 	}
 
@@ -84,7 +76,7 @@ export function formatFooterStatus(
 	stats: UsageStats,
 	currentSessionSpent: number | undefined,
 ): string {
-	const label = state === "loading" ? " Loading" : state === "error" ? " Error" : "";
+	const label = state === "loading" ? " (loading)" : state === "error" ? " (error)" : "";
 	const quota = stats.freeQuota ? `${stats.freeQuota.used}/${stats.freeQuota.limit}` : "—";
-	return `OpenRouter${label} | spent ${formatUsd(stats.accountSpent)} | session ${formatUsd(currentSessionSpent)} | credits ${formatUsd(stats.accountCredits)} | free ${quota}`;
+	return `OR${label} | spent ${formatUsd(stats.accountSpent)} | session ${formatUsd(currentSessionSpent)} | credits ${formatUsd(stats.accountCredits)} | free ${quota}`;
 }

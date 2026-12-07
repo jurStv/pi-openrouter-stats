@@ -4,11 +4,15 @@ A Pi extension that groups OpenRouter requests by Pi session and shows account a
 
 Source repository: [github.com/jurStv/pi-openrouter-stats](https://github.com/jurStv/pi-openrouter-stats).
 
+## Demo
+
+![Pi footer showing OpenRouter account spend, session spend, credits, and free quota](./assets/openrouter-footer-demo.png)
+
 ## Features
 
 - Adds the active Pi session ID as OpenRouter's `session_id` on requests sent through the `openrouter` provider. OpenRouter uses it for log grouping and sticky routing.
 - Extends the default footer with account spend, current-session spend, remaining credits, and free-model daily request usage. It does not replace Pi's footer.
-- Shows `Loading` while remote stats are being fetched and `Error` if a credential, endpoint, or response fails. `/openrouter-usage` refreshes the data and displays detailed results.
+- Shows `OR (loading)` while remote stats are being fetched and `OR (error)` after a credential, endpoint, or schema-validation failure. One-line UI notifications describe the problem; `/openrouter-usage` shows a refreshed detailed report.
 - Uses only OpenRouter's documented endpoints for remote stats; it does not copy conversation content into stats requests or send telemetry to a separate service.
 
 ## Requirements
@@ -29,7 +33,13 @@ pi install npm:@jurstv/pi-openrouter-stats
 To pin an exact release:
 
 ```sh
-pi install npm:@jurstv/pi-openrouter-stats@0.1.0
+pi install npm:@jurstv/pi-openrouter-stats@0.1.1
+```
+
+If migrating from the former single-file global extension, move `~/.pi/agent/extensions/openrouter-session-stats.ts` out of Pi's extension directory before installing this package. Otherwise both copies will run.
+
+```sh
+mv ~/.pi/agent/extensions/openrouter-session-stats.ts ~/.pi/agent/extensions/openrouter-session-stats.ts.bak
 ```
 
 Restart Pi or run `/reload` after installing. To test the extension from a checkout without installing it:
@@ -67,7 +77,7 @@ Merge the new entry into the existing file; preserve any other providers already
 chmod 600 ~/.pi/agent/auth.json
 ```
 
-The extension refuses to use the Management key from a Unix auth file with any group/other permission bits. It never prints either key.
+The extension schema-validates the `openrouter-management.type` and `.key` fields, refuses to use a Unix auth file with any group/other permission bits, and reports validation failures in one line without echoing values. OpenRouter API responses are schema-validated too. It never prints either key.
 
 Without the Management key, `/key` can still supply free-model quota data, but account-wide spend and remaining credits are unavailable. A normal inference key is not a substitute for the Management key on `/api/v1/credits`.
 
@@ -89,8 +99,10 @@ A read-only Management key limits what a leaked key can do; it does not make a p
 ## Development
 
 ```sh
+bun install
 npm test        # Node's built-in test runner
 bun test        # Bun's test runner
+npm run check
 npm pack --dry-run
 ```
 
@@ -105,7 +117,9 @@ npm pack --dry-run
 npm publish --access public
 ```
 
-The GitHub Actions workflow checks Node and Bun tests and inspects package packing on pushes and pull requests. Automated publishing is not configured yet. For the first release, publish locally with npm 2FA; then configure npm Trusted Publishing for this GitHub repository and add a tag-triggered release workflow so future publishes use short-lived OIDC credentials rather than a long-lived token.
+The CI workflow checks Node and Bun tests, type-checks the extension, and inspects package packing on pushes and pull requests. `publish.yml` publishes a GitHub Release to npm using OIDC; it requires no `NPM_TOKEN` secret.
+
+To enable publishing, configure **Trusted Publisher** in the npm package settings for GitHub Actions with owner `jurStv`, repository `pi-openrouter-stats`, and workflow file `publish.yml`. Then commit and push a version bump, create a GitHub Release whose tag exactly matches the package version (for example, `v0.1.1`), and the workflow publishes it. Keep npm 2FA enabled for account security.
 
 Pi package discovery uses the `pi.extensions` manifest entry. The `pi-package` keyword makes the package eligible for Pi's package gallery; it is not required for direct installation.
 

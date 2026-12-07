@@ -1,4 +1,3 @@
-import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -6,6 +5,8 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import type { Static, TSchema } from "typebox";
+import { readManagementCredential } from "./auth.ts";
 import {
 	formatFooterStatus,
 	formatUsd,
@@ -15,56 +16,37 @@ import {
 	type RemoteState,
 	type UsageStats,
 } from "./metrics.ts";
+import {
+	CreditsResponseSchema,
+	KeyResponseSchema,
+	validateSchema,
+} from "./schemas.ts";
 
 const OPENROUTER_PROVIDER = "openrouter";
-const MANAGEMENT_AUTH_ENTRY = "openrouter-management";
 const STATUS_KEY = "openrouter-session-stats";
 const REFRESH_TIMEOUT_MS = 8_000;
 const AUTH_FILE = join(homedir(), CONFIG_DIR_NAME, "agent", "auth.json");
 const API_BASE = "https://openrouter.ai/api/v1";
 
-type JsonObject = Record<string, unknown>;
-type ManagementCredential = { key?: string; error?: string };
+type ApiPath = "/key" | "/credits";
 
 let stats: UsageStats = {};
 let remoteState: RemoteState = "loading";
 let remoteErrors: string[] = [];
+let lastNotifiedError: string | undefined;
 let refreshGeneration = 0;
 let activeRefresh: AbortController | undefined;
 
-function isObject(value: unknown): value is JsonObject {
+function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-// This separate Management key is not a model-provider credential, so read its dedicated auth.json entry.
-function readManagementCredential(): ManagementCredential {
-	try {
-		// Account-wide billing data warrants an owner-only file on Unix-like systems.
-		if (
-			process.platform !== "win32" &&
-			(statSync(AUTH_FILE).mode & 0o077) !== 0
-		) {
-			return {
-				error: "auth.json permissions are too open; run chmod 600 ~/.pi/agent/auth.json.",
-			};
-		}
-
-		const auth: unknown = JSON.parse(readFileSync(AUTH_FILE, "utf8"));
-		if (!isObject(auth)) return { error: "auth.json must contain a JSON object." };
-		const entry = auth[MANAGEMENT_AUTH_ENTRY];
-		if (!isObject(entry) || entry.type !== "api_key" || typeof entry.key !== "string") {
-			return {
-				error: `Add a ${MANAGEMENT_AUTH_ENTRY} API-key entry to ~/.pi/agent/auth.json.`,
-			};
-		}
-		const key = entry.key.trim();
-		return key ? { key } : { error: `${MANAGEMENT_AUTH_ENTRY} has an empty key.` };
-	} catch {
-		return { error: "Could not read ~/.pi/agent/auth.json; ensure it exists and contains valid JSON." };
-	}
-}
-
-async function requestData(path: "/key" | "/credits", token: string, signal: AbortSignal): Promise<JsonObject> {
+async function requestData<T extends TSchema>(
+	path: ApiPath,
+	token: string,
+	schema: T,
+	signal: AbortSignal,
+): Promise<Static<T>> {
 	let response: Response;
 	try {
 		response = await fetch(`${API_BASE}${path}`, {
@@ -77,16 +59,18 @@ async function requestData(path: "/key" | "/credits", token: string, signal: Abo
 
 	if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}.`);
 
-	let body: unknown;
+	let document: unknown;
 	try {
-		body = await response.json();
+		document = await response.json();
 	} catch {
 		throw new Error(`${path} returned invalid JSON.`);
 	}
-	if (!isObject(body) || !isObject(body.data)) {
-		throw new Error(`${path} returned an unexpected response.`);
+
+	const validation = validateSchema(schema, document);
+	if (!validation.ok) {
+		throw new Error(`${path} response: ${validation.errors.join("; ")}`);
 	}
-	return body.data;
+	return validation.value;
 }
 
 async function getInferenceKey(ctx: ExtensionContext): Promise<string | undefined> {
@@ -110,7 +94,26 @@ function updateFooter(ctx: ExtensionContext): void {
 	}
 }
 
-async function refreshRemoteData(ctx: ExtensionContext): Promise<void> {
+function notifyErrors(ctx: ExtensionContext, errors: readonly string[]): void {
+	if (errors.length === 0) {
+		lastNotifiedError = undefined;
+		return;
+	}
+	const line = `OpenRouter: ${errors.join("; ")}`.replace(/\s+/g, " ");
+	if (line === lastNotifiedError) return;
+	lastNotifiedError = line;
+	try {
+		if (ctx.hasUI) ctx.ui.notify(line, "error");
+	} catch {
+		// A replaced session can invalidate its old UI context before notification.
+	}
+}
+
+async function refreshRemoteData(
+	ctx: ExtensionContext,
+	authFile: string,
+	notifyInline = true,
+): Promise<void> {
 	if (!ctx.hasUI) return;
 
 	activeRefresh?.abort();
@@ -125,14 +128,14 @@ async function refreshRemoteData(ctx: ExtensionContext): Promise<void> {
 	try {
 		const [inferenceKey, management] = await Promise.all([
 			getInferenceKey(ctx),
-			Promise.resolve(readManagementCredential()),
+			Promise.resolve(readManagementCredential(authFile)),
 		]);
 		const [keyResult, creditsResult] = await Promise.allSettled([
 			inferenceKey
-				? requestData("/key", inferenceKey, controller.signal)
+				? requestData("/key", inferenceKey, KeyResponseSchema, controller.signal)
 				: Promise.resolve(undefined),
-			management.key
-				? requestData("/credits", management.key, controller.signal)
+			"key" in management
+				? requestData("/credits", management.key, CreditsResponseSchema, controller.signal)
 				: Promise.resolve(undefined),
 		]);
 
@@ -140,50 +143,50 @@ async function refreshRemoteData(ctx: ExtensionContext): Promise<void> {
 		if (generation !== refreshGeneration) return;
 
 		const errors: string[] = [];
-		// Commit each endpoint's data only after its response validates; failed requests retain last-known values.
+		// Commit each endpoint's data only after its response validates; failures retain last-known values.
 		if (controller.signal.aborted) {
 			errors.push(`OpenRouter refresh timed out after ${REFRESH_TIMEOUT_MS / 1000} seconds.`);
 		} else {
 			if (!inferenceKey) {
 				errors.push("OpenRouter provider authentication is not configured in Pi.");
 			} else if (keyResult.status === "fulfilled" && keyResult.value) {
-				if (keyResult.value.free_model_daily_requests == null) {
-					stats = { ...stats, freeQuota: undefined };
-				} else {
-					const quota = parseFreeQuota(keyResult.value);
-					if (quota) stats = { ...stats, freeQuota: quota };
-					else errors.push("/key returned invalid free-model daily quota data.");
-				}
+				stats = {
+					...stats,
+					freeQuota: parseFreeQuota(keyResult.value.data.free_model_daily_requests),
+				};
 			} else if (keyResult.status === "rejected") {
-				errors.push(keyResult.reason instanceof Error ? keyResult.reason.message : "Request to /key failed.");
+				errors.push(errorMessage(keyResult.reason, "Request to /key failed."));
 			}
 
-			if (!management.key) {
-				errors.push(management.error ?? "Management key is unavailable.");
+			if ("error" in management) {
+				errors.push(management.error);
 			} else if (creditsResult.status === "fulfilled" && creditsResult.value) {
-				const credits = parseCredits(creditsResult.value);
-				if (credits) {
-					stats = { ...stats, accountSpent: credits.spent, accountCredits: credits.remaining };
-				} else {
-					errors.push("/credits did not include valid account-credit data.");
-				}
+				const credits = parseCredits(creditsResult.value.data);
+				stats = { ...stats, accountSpent: credits.spent, accountCredits: credits.remaining };
 			} else if (creditsResult.status === "rejected") {
-				errors.push(creditsResult.reason instanceof Error ? creditsResult.reason.message : "Request to /credits failed.");
+				errors.push(errorMessage(creditsResult.reason, "Request to /credits failed."));
 			}
 		}
 
 		remoteErrors = errors;
 		remoteState = errors.length > 0 ? "error" : "ready";
 		updateFooter(ctx);
+		if (notifyInline) notifyErrors(ctx, errors);
+		else if (errors.length === 0) lastNotifiedError = undefined;
 	} catch {
 		if (generation !== refreshGeneration) return;
 		remoteErrors = ["OpenRouter refresh failed unexpectedly."];
 		remoteState = "error";
 		updateFooter(ctx);
+		if (notifyInline) notifyErrors(ctx, remoteErrors);
 	} finally {
 		clearTimeout(timeout);
 		if (activeRefresh === controller) activeRefresh = undefined;
 	}
+}
+
+function errorMessage(reason: unknown, fallback: string): string {
+	return reason instanceof Error ? reason.message : fallback;
 }
 
 function usageReport(ctx: ExtensionContext): string {
@@ -205,13 +208,17 @@ function usageReport(ctx: ExtensionContext): string {
 	return lines.join("\n");
 }
 
-export default function (pi: ExtensionAPI): void {
+/** Register the extension; the auth path is injectable for isolated credential tests. */
+export function registerOpenRouterStatsExtension(
+	pi: ExtensionAPI,
+	authFile = AUTH_FILE,
+): void {
 	pi.registerCommand("openrouter-usage", {
 		description: "Refresh and show OpenRouter usage, credits, and free quota",
 		handler: async (_args, ctx) => {
 			try {
 				if (!ctx.hasUI) return;
-				await refreshRemoteData(ctx);
+				await refreshRemoteData(ctx, authFile, false);
 				ctx.ui.notify(usageReport(ctx), remoteState === "error" ? "warning" : "info");
 			} catch {
 				// Session replacement can invalidate the command context during a refresh.
@@ -222,12 +229,12 @@ export default function (pi: ExtensionAPI): void {
 	pi.on("before_provider_request", (event, ctx) => {
 		if (ctx.model?.provider !== OPENROUTER_PROVIDER) return;
 		const sessionId = ctx.sessionManager.getSessionId();
-		if (!sessionId || !isObject(event.payload)) return;
+		if (!sessionId || !isRecord(event.payload)) return;
 		return { ...event.payload, session_id: sessionId };
 	});
 
 	pi.on("session_start", (_event, ctx) => {
-		void refreshRemoteData(ctx);
+		void refreshRemoteData(ctx, authFile);
 	});
 
 	pi.on("turn_end", (_event, ctx) => {
@@ -239,7 +246,7 @@ export default function (pi: ExtensionAPI): void {
 	});
 
 	pi.on("agent_settled", (_event, ctx) => {
-		void refreshRemoteData(ctx);
+		void refreshRemoteData(ctx, authFile);
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
@@ -252,4 +259,8 @@ export default function (pi: ExtensionAPI): void {
 			// Session replacement may already have invalidated the old UI context.
 		}
 	});
+}
+
+export default function (pi: ExtensionAPI): void {
+	registerOpenRouterStatsExtension(pi);
 }

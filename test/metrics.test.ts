@@ -1,6 +1,7 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Effect, Option, Result } from "effect";
 import { expect, test } from "vitest";
 import { loadManagementCredential } from "../src/auth.ts";
@@ -17,7 +18,9 @@ import {
 	decodeKeyResponse,
 } from "../src/schemas.ts";
 
-function makeAuthFile(contents, mode = 0o600) {
+type MakeAuthFileResult = { directory: string; path: string };
+
+function makeAuthFile(contents: string, mode = 0o600): MakeAuthFileResult {
 	const directory = mkdtempSync(join(tmpdir(), "openrouter-auth-test-"));
 	const path = join(directory, "auth.json");
 	writeFileSync(path, contents, { mode });
@@ -119,11 +122,11 @@ test("session cost sums assistant and standalone usage, not user messages", () =
 		{ type: "message", message: { role: "user", usage: { cost: { total: 50 } } } },
 		{ type: "usage", usage: { cost: { total: 0.02 } } },
 		{ type: "compaction", usage: { cost: { total: 0.03 } } },
-	];
+	] as SessionEntry[];
 	const cost = getSessionCost(entries);
 	expect(Option.isSome(cost)).toBe(true);
 	if (Option.isSome(cost)) expect(Math.abs(cost.value - 0.15)).toBeLessThan(1e-10);
-	expect(Option.isNone(getSessionCost([{ type: "message", message: { role: "user" } }]))).toBe(true);
+	expect(Option.isNone(getSessionCost([{ type: "message", message: { role: "user" } } as SessionEntry]))).toBe(true);
 });
 
 test("footer exposes loading and error states without replacing reported stats", () => {
@@ -137,3 +140,4 @@ test("footer exposes loading and error states without replacing reported stats",
 	expect(formatFooterStatus("error", stats, sessionSpent)).toMatch(/OR \(error\)/);
 	expect(formatFooterStatus("ready", stats, sessionSpent)).toMatch(/free 55\/1000/);
 });
+

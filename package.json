@@ -1,6 +1,6 @@
 {
   "name": "@jurstv/pi-openrouter-stats",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Show OpenRouter usage, credits, and free quota in Pi's footer",
   "license": "MIT",
   "repository": {

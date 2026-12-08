@@ -1,10 +1,13 @@
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { registerOpenRouterStatsExtension } from "../src/index.ts";
 
-function makeAuthFile(value) {
+type MockHandler = (event: unknown, ctx: ExtensionContext) => unknown;
+
+function makeAuthFile(value: Record<string, unknown>): { home: string; authFile: string } {
 	const home = mkdtempSync(join(tmpdir(), "openrouter-extension-test-"));
 	const authDir = join(home, ".pi", "agent");
 	mkdirSync(authDir, { recursive: true });
@@ -14,16 +17,21 @@ function makeAuthFile(value) {
 	return { home, authFile };
 }
 
-function mockPi(authFile) {
-	const handlers = new Map();
-	registerOpenRouterStatsExtension({
-		on: (name, handler) => handlers.set(name, handler),
+function mockPi(authFile: string, handlers: Map<string, MockHandler>): void {
+	const pi: ExtensionAPI = {
+		on: (name: string, handler: MockHandler) => {
+			handlers.set(name, handler);
+			return () => {};
+		},
 		registerCommand: () => {},
-	}, authFile);
-	return handlers;
+	} as unknown as ExtensionAPI;
+	registerOpenRouterStatsExtension(pi, authFile);
 }
 
-function makeContext(statuses, notifications) {
+function makeContext(
+	statuses: string[],
+	notifications: Array<{ message: string; level: string }>,
+): ExtensionContext {
 	return {
 		hasUI: true,
 		model: { provider: "openrouter" },
@@ -33,10 +41,12 @@ function makeContext(statuses, notifications) {
 			getBranch: () => [{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.1 } } } }],
 		},
 		ui: {
-			setStatus: (_key, status) => statuses.push(status),
-			notify: (message, level) => notifications.push({ message, level }),
+			setStatus: (_key: string, status: string | undefined) => {
+				if (status !== undefined) statuses.push(status);
+			},
+			notify: (message: string, level: string) => notifications.push({ message, level }),
 		},
-	};
+	} as unknown as ExtensionContext;
 }
 
 test("auth schema errors appear once in the Pi output and as a short footer state", async () => {
@@ -44,16 +54,23 @@ test("auth schema errors appear once in the Pi output and as a short footer stat
 		"openrouter-management": { type: "oauth", key: "not-a-secret" },
 	});
 	const originalFetch = globalThis.fetch;
-	const statuses = [];
-	const notifications = [];
-	globalThis.fetch = async () => new Response(JSON.stringify({
-		data: { free_model_daily_requests: { used: 55, limit: 1000 } },
-	}), { status: 200 });
+	const statuses: string[] = [];
+	const notifications: Array<{ message: string; level: string }> = [];
+	globalThis.fetch = async () =>
+		new Response(
+			JSON.stringify({
+				data: { free_model_daily_requests: { used: 55, limit: 1000 } },
+			}),
+			{ status: 200 },
+		) as Response;
 
 	try {
-		const handlers = mockPi(file.authFile);
+		const handlers = new Map<string, MockHandler>();
+		mockPi(file.authFile, handlers);
 		const ctx = makeContext(statuses, notifications);
-		handlers.get("session_start")({}, ctx);
+		const sessionStart = handlers.get("session_start");
+		expect(sessionStart).toBeDefined();
+		sessionStart?.({}, ctx);
 		await new Promise((resolve) => setTimeout(resolve, 30));
 		expect(statuses.at(-1)).toMatch(/^OR \(error\)/);
 		expect(notifications).toHaveLength(1);
@@ -62,7 +79,7 @@ test("auth schema errors appear once in the Pi output and as a short footer stat
 		expect(notifications[0].message).not.toContain("not-a-secret");
 		expect(notifications[0].message).not.toContain("\n");
 
-		handlers.get("agent_settled")({}, ctx);
+		handlers.get("agent_settled")?.({}, ctx);
 		await new Promise((resolve) => setTimeout(resolve, 30));
 		expect(notifications).toHaveLength(1);
 	} finally {
@@ -76,21 +93,22 @@ test("successful concurrent Effect refresh updates all footer metrics", async ()
 		"openrouter-management": { type: "api_key", key: "management-placeholder" },
 	});
 	const originalFetch = globalThis.fetch;
-	const statuses = [];
-	const notifications = [];
-	const requests = [];
+	const statuses: string[] = [];
+	const notifications: Array<{ message: string; level: string }> = [];
+	const requests: string[] = [];
 	globalThis.fetch = async (url) => {
 		requests.push(String(url));
 		const data = String(url).endsWith("/key")
 			? { free_model_daily_requests: { used: 55, limit: 1000 } }
 			: { total_credits: 14, total_usage: 0.68 };
-		return new Response(JSON.stringify({ data }), { status: 200 });
+		return new Response(JSON.stringify({ data }), { status: 200 }) as Response;
 	};
 
 	try {
-		const handlers = mockPi(file.authFile);
+		const handlers = new Map<string, MockHandler>();
+		mockPi(file.authFile, handlers);
 		const ctx = makeContext(statuses, notifications);
-		handlers.get("session_start")({}, ctx);
+		handlers.get("session_start")?.({}, ctx);
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		expect(statuses.some((status) => status.includes("(loading)"))).toBe(true);
 		expect(statuses.at(-1)).toMatch(/OR \| spent \$0\.68 \| session \$0\.10 \| credits \$13\.32 \| free 55\/1000/);

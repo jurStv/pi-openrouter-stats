@@ -1,6 +1,6 @@
 {
   "name": "@jurstv/pi-openrouter-stats",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Show OpenRouter usage, credits, and free quota in Pi's footer",
   "license": "MIT",
   "repository": {
@@ -18,7 +18,8 @@
     "assets/",
     "README.md",
     "LICENSE",
-    "SECURITY.md"
+    "SECURITY.md",
+    "CHANGELOG.md"
   ],
   "keywords": [
     "pi-package",
